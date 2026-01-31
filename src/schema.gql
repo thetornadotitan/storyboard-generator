@@ -1,0 +1,20 @@
+# ------------------------------------------------------
+# THIS FILE WAS AUTOMATICALLY GENERATED (DO NOT MODIFY)
+# ------------------------------------------------------
+
+type GenerateStoryboardResult {
+  eventsCreated: Int!
+  horizonDays: Int!
+  questsCreated: Int!
+  seed: String!
+  segmentsCreated: Int!
+  storyboardId: ID!
+}
+
+type Mutation {
+  generateStoryBoard(horizonDays: Int, name: String, questCount: Int, seed: Int, storyboardId: ID): GenerateStoryboardResult!
+}
+
+type Query {
+  ping: String!
+}

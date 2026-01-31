@@ -1,0 +1,436 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Storyboards</title>
+  <style>
+    body { font-family: system-ui, Arial; margin: 16px; }
+    .toolbar { display:flex; gap:12px; align-items:center; margin-bottom:12px; flex-wrap: wrap; }
+    .toolbar form { display:inline; margin:0; }
+    select, input, button { padding: 6px 10px; }
+    .danger { border: 1px solid #b00; color:#b00; background:#fff; }
+
+    .board-wrap { position: relative; border: 1px solid #ddd; border-radius: 10px; overflow: auto; }
+
+    /* IMPORTANT: remove min-width:100% so the table can grow and scroll instead of squishing */
+    table { border-collapse: collapse; width: max-content; }
+
+    th, td { border: 1px solid #eee; padding: 6px; vertical-align: top; }
+    th { background: #fafafa; position: sticky; top: 0; z-index: 2; }
+
+    .quest-col { position: sticky; left: 0; background: white; z-index: 3; min-width: 180px; }
+
+    /* Give day columns real room */
+    .day-head { min-width: 160px; text-align: center; }
+    #grid td[data-day] { min-width: 160px; padding-left: 32px; padding-right: 32px; }
+
+    .seg {
+      display:block;
+      height: 18px;
+      border-radius: 9px;
+      background: #e8f0ff;
+      border: 1px solid #9bb7ff;
+      position: relative;
+      margin: 2px 0;
+      min-width: 160px; /* helps prevent the bar from collapsing */
+      max-width: 220px; /* optional cap; remove if you want fully fluid */
+    }
+
+    .badge {
+      display:inline-block;
+      padding: 2px 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      border: 1px solid #ccc;
+      margin: 2px;
+      background: #fff;
+    }
+    .badge.MERGE_ABSORB { border-color:#a66; background:#fff4f4; }
+    .badge.SPLIT { border-color:#6a6; background:#f4fff4; }
+    .badge.INTERACT { border-color:#66a; background:#f4f7ff; }
+
+    #overlay {
+      position:absolute;
+      inset:0;
+      pointer-events:none;
+      z-index: 2; /* below sticky quest-col (z=3) */
+    }
+
+    .legend { margin-left: auto; display:flex; gap:8px; align-items:center; }
+  </style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div>
+    <strong>Board:</strong>
+    <select onchange="location.href='/storyboards/' + this.value">
+      <% boards.forEach(b => { %>
+        <option value="<%= b.id %>" <%= (b.id === vm.board.id ? 'selected' : '') %>>
+          <%= b.name %> • <%= b.id.slice(0,8) %>
+        </option>
+      <% }) %>
+    </select>
+  </div>
+
+  <form method="post" action="/storyboards/create">
+    <input name="name" placeholder="New board name (optional)" />
+    <input name="horizonDays" type="number" min="1" max="60" value="<%= vm.board.horizonDays ?? 14 %>" />
+    <button type="submit">Create new</button>
+  </form>
+
+  <form method="post" action="/storyboards/<%= vm.board.id %>/regenerate">
+    <input name="seed" type="number" placeholder="seed (optional)" />
+    <input name="horizonDays" type="number" min="1" max="60" value="<%= vm.board.horizonDays ?? 14 %>" />
+    <button type="submit">Regenerate</button>
+  </form>
+
+  <form method="post" action="/storyboards/<%= vm.board.id %>/delete" onsubmit="return confirm('Delete this storyboard?');">
+    <button class="danger" type="submit">Delete</button>
+  </form>
+
+  <div class="legend">
+    <span class="badge MERGE_ABSORB">MERGE</span>
+    <span class="badge SPLIT">SPLIT</span>
+    <span class="badge INTERACT">INT</span>
+  </div>
+</div>
+
+<div class="board-wrap" id="boardWrap">
+  <svg id="overlay"></svg>
+
+  <table id="grid">
+    <thead>
+      <tr>
+        <th class="quest-col">Quest</th>
+        <% vm.days.forEach(day => { %>
+          <th class="day-head">
+            Day <%= day %>
+            <div>
+              <% (vm.eventBadgesByDay[day] || []).forEach(b => { %>
+                <span class="badge <%= b.type %>" title="<%= b.id %>"><%= b.label %></span>
+              <% }) %>
+            </div>
+          </th>
+        <% }) %>
+      </tr>
+    </thead>
+
+    <tbody>
+      <% vm.quests.forEach(q => { %>
+        <tr data-quest-id="<%= q.id %>">
+          <td class="quest-col">
+            <div><strong><%= q.name %></strong></div>
+            <div style="font-size:12px;color:#666">
+              start: <%= q.startDay %> • days: <%= q.days %>
+            </div>
+          </td>
+
+          <% vm.days.forEach(day => { %>
+            <td data-day="<%= day %>" data-quest-id="<%= q.id %>">
+              <% const key = `${q.id}:${day}`; const segs = vm.cellSegments[key] || []; %>
+              <% segs.forEach(segId => { %>
+                <span class="seg" data-seg-id="<%= segId %>" data-quest-id="<%= q.id %>"></span>
+              <% }) %>
+            </td>
+          <% }) %>
+        </tr>
+      <% }) %>
+    </tbody>
+  </table>
+</div>
+
+<script id="eventsJson" type="application/json"><%- JSON.stringify(vm.events) %></script>
+<script id="edgesJson" type="application/json"><%- JSON.stringify(vm.edges) %></script>
+
+<!-- REQUIRED: pass real segment bounds -->
+<script id="segmentsByIdJson" type="application/json"><%- JSON.stringify(vm.segmentsById || {}) %></script>
+
+<script>
+  const events = JSON.parse(document.getElementById('eventsJson').textContent || '[]');
+  const edges  = JSON.parse(document.getElementById('edgesJson').textContent || '[]');
+  const segmentsById = JSON.parse(document.getElementById('segmentsByIdJson').textContent || '{}');
+
+  const edgeByEvent = new Map();
+  for (const e of edges) {
+    if (!edgeByEvent.has(e.eventId)) edgeByEvent.set(e.eventId, []);
+    edgeByEvent.get(e.eventId).push(e);
+  }
+
+  const boardWrap = document.getElementById('boardWrap');
+  const overlay = document.getElementById('overlay');
+
+  function hashColor(str) {
+    // Stable hash -> HSL -> hex. Looks random but deterministic.
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const hue = (h >>> 0) % 360;
+    return hslToHex(hue, 80, 45); // tweak saturation/lightness if desired
+  }
+
+  function hslToHex(h, s, l) {
+    s /= 100; l /= 100;
+    const k = n => (n + h / 30) % 12;
+    const a = s * Math.min(l, 1 - l);
+    const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+    const toHex = x => Math.round(255 * x).toString(16).padStart(2, '0');
+    return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`;
+  }
+
+  /**
+   * Build a unique key for THIS connector line.
+   * Use event + endpoints so each line differs even within the same event.
+   */
+  function lineKey(ev, fromEl, toEl) {
+    const fromSegId = fromEl.getAttribute('data-seg-id') || '';
+    const toSegId   = toEl.getAttribute('data-seg-id') || '';
+    const fromQuest = fromEl.getAttribute('data-quest-id') || '';
+    const toQuest   = toEl.getAttribute('data-quest-id') || '';
+    return `${ev.id}|${ev.type}|${fromQuest}:${fromSegId}=>${toQuest}:${toSegId}`;
+  }
+
+  function segEl(segId) {
+    return document.querySelector(`[data-seg-id="${segId}"]`);
+  }
+
+  function questIdOfSegEl(el) {
+    return el?.getAttribute('data-quest-id') || null;
+  }
+
+  function segInfo(segId) {
+    return segmentsById[String(segId)] || null;
+  }
+
+  function leftCenterOf(el) {
+    const r = el.getBoundingClientRect();
+    const wrap = boardWrap.getBoundingClientRect();
+    return {
+      x: r.left - wrap.left + boardWrap.scrollLeft,
+      y: (r.top + r.bottom) / 2 - wrap.top + boardWrap.scrollTop,
+    };
+  }
+
+  function rightCenterOf(el) {
+    const r = el.getBoundingClientRect();
+    const wrap = boardWrap.getBoundingClientRect();
+    return {
+      x: r.right - wrap.left + boardWrap.scrollLeft,
+      y: (r.top + r.bottom) / 2 - wrap.top + boardWrap.scrollTop,
+    };
+  }
+
+  function setOverlaySize() {
+    overlay.setAttribute('width', boardWrap.scrollWidth);
+    overlay.setAttribute('height', boardWrap.scrollHeight);
+    overlay.setAttribute('viewBox', `0 0 ${boardWrap.scrollWidth} ${boardWrap.scrollHeight}`);
+  }
+
+  function pathD(a, b) {
+    const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5);
+    const c1 = { x: a.x + dx, y: a.y };
+    const c2 = { x: b.x - dx, y: b.y };
+    return `M ${a.x} ${a.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${b.x} ${b.y}`;
+  }
+
+  function dashForType(type) {
+    if (type === 'INTERACT') return '4 4';
+    return null;
+  }
+
+  function ensureDefs() {
+    const defs = `
+      <defs>
+        <marker id="arrow" markerWidth="6" markerHeight="6" refX="5.5" refY="3" orient="auto">
+          <path d="M 0 0 L 6 3 L 0 6 z" fill="currentColor"></path>
+        </marker>
+
+        <marker id="arrowSmall" markerWidth="4.5" markerHeight="4.5" refX="4.2" refY="2.25" orient="auto">
+          <path d="M 0 0 L 4.5 2.25 L 0 4.5 z" fill="currentColor"></path>
+        </marker>
+
+        <g id="icon-merge">
+          <circle cx="0" cy="0" r="8" fill="white" stroke="currentColor"></circle>
+          <path d="M -4 -1 C -2 -4, 2 -4, 4 -1 C 2 2, -2 2, -4 -1 Z" fill="white" stroke="currentColor"></path>
+        </g>
+
+        <g id="icon-split">
+          <circle cx="0" cy="0" r="8" fill="white" stroke="currentColor"></circle>
+          <path d="M 0 -4 L 0 1 M 0 1 L -4 5 M 0 1 L 4 5" stroke="currentColor" stroke-width="2" fill="none"></path>
+        </g>
+
+        <g id="icon-int">
+          <circle cx="0" cy="0" r="8" fill="white" stroke="currentColor"></circle>
+          <path d="M -3 0 L 3 0 M 0 -3 L 0 3" stroke="currentColor" stroke-width="2" fill="none"></path>
+        </g>
+      </defs>
+    `;
+    overlay.insertAdjacentHTML('afterbegin', defs);
+  }
+
+  function addIcon(type, x, y, color) {
+    const href =
+      type === 'MERGE_ABSORB' ? '#icon-merge' :
+      type === 'SPLIT' ? '#icon-split' :
+      '#icon-int';
+
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.setAttribute('transform', `translate(${x} ${y})`);
+    g.style.color = color; // makes currentColor work in <use>
+
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', href);
+
+    g.appendChild(use);
+    overlay.appendChild(g);
+  }
+
+  function drawConnector(ev, fromEl, toEl) {
+    const a = rightCenterOf(fromEl);
+    const b = leftCenterOf(toEl);
+
+    if (Math.abs(a.x - b.x) < 0.001 && Math.abs(a.y - b.y) < 0.001) return;
+
+    const color = hashColor(lineKey(ev, fromEl, toEl));
+
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', pathD(a, b));
+    p.setAttribute('fill', 'none');
+    p.setAttribute('stroke', color);
+    p.setAttribute('stroke-width', '2');
+
+    // arrowheads inherit this because markers use currentColor
+    p.style.color = color;
+
+    p.setAttribute('marker-end', ev.type === 'INTERACT' ? 'url(#arrowSmall)' : 'url(#arrow)');
+
+    const dash = dashForType(ev.type);
+    if (dash) p.setAttribute('stroke-dasharray', dash);
+
+    overlay.appendChild(p);
+
+    if (ev.type === 'SPLIT') addIcon(ev.type, a.x - 10, a.y, color);
+    else if (ev.type === 'MERGE_ABSORB') addIcon(ev.type, b.x + 10, b.y, color);
+    else if (ev.type === 'INTERACT') addIcon(ev.type, a.x - 10, a.y, color);
+    else addIcon(ev.type, (a.x + b.x) / 2, (a.y + b.y) / 2, color);
+  }
+
+  function renderLines() {
+    setOverlaySize();
+    overlay.innerHTML = '';
+    ensureDefs();
+
+    for (const ev of events) {
+      const evEdges = edgeByEvent.get(ev.id) || [];
+      const fromEdges = evEdges.filter(x => x.direction === 'FROM');
+      const toEdges   = evEdges.filter(x => x.direction === 'TO');
+
+      const fromSegEls = fromEdges.map(x => segEl(x.segmentId)).filter(Boolean);
+      const toSegEls   = toEdges.map(x => segEl(x.segmentId)).filter(Boolean);
+
+      // MERGE_ABSORB: only incoming child -> primary
+      if (ev.type === 'MERGE_ABSORB') {
+        const toEl = toSegEls[0];
+        if (!toEl) continue;
+
+        const toQuestId = questIdOfSegEl(toEl);
+
+        for (const fe of fromSegEls) {
+          const fromQuestId = questIdOfSegEl(fe);
+          if (toQuestId && fromQuestId && toQuestId === fromQuestId) continue;
+          drawConnector(ev, fe, toEl);
+        }
+        continue;
+      }
+
+      // SPLIT: only source -> branch (quest differs)
+      if (ev.type === 'SPLIT') {
+        const fromEl = fromSegEls[0];
+        if (!fromEl) continue;
+
+        const fromQuestId = questIdOfSegEl(fromEl);
+        const branchToEl = toSegEls.find(te => questIdOfSegEl(te) !== fromQuestId);
+
+        if (branchToEl) drawConnector(ev, fromEl, branchToEl);
+        continue;
+      }
+
+      // INTERACT: MUST be forward in time using real segment bounds.
+      // We ignore edge direction and compute:
+      // from = segment whose toDay == ev.day (or whose toDay <= ev.day)
+      // to   = segment whose fromDay == ev.day+1 (or fromDay >= ev.day+1)
+      if (ev.type === 'INTERACT') {
+        const segIds = [...new Set(evEdges.map(e => String(e.segmentId)))];
+        if (segIds.length < 2) continue;
+
+        const infos = segIds
+          .map(id => ({ id, info: segInfo(id), el: segEl(id) }))
+          .filter(x => x.info && x.el);
+
+        if (infos.length < 2) continue;
+
+        // pick best "from" and "to" around boundary day ev.day -> ev.day+1
+        const D = Number(ev.day);
+        const nextD = D + 1;
+
+        // candidates that can end at/before D
+        const fromCandidates = infos.filter(x => typeof x.info.toDay === 'number' && x.info.toDay <= D);
+        // candidates that can start at/after nextD
+        const toCandidates   = infos.filter(x => typeof x.info.fromDay === 'number' && x.info.fromDay >= nextD);
+
+        // fallback: sort by fromDay
+        let fromPick = null;
+        let toPick = null;
+
+        if (fromCandidates.length && toCandidates.length) {
+          // choose closest to boundary
+          fromPick = fromCandidates.sort((a,b) => b.info.toDay - a.info.toDay)[0];
+          toPick = toCandidates.sort((a,b) => a.info.fromDay - b.info.fromDay)[0];
+        } else {
+          const sorted = infos.slice().sort((a,b) => a.info.fromDay - b.info.fromDay);
+          fromPick = sorted[0];
+          toPick = sorted[sorted.length - 1];
+        }
+
+        if (!fromPick || !toPick) continue;
+
+        const fromInfo = fromPick.info;
+        const toInfo = toPick.info;
+
+        // hard rejects: same segment, not forward, same day boundary, or to is not strictly after from
+        if (fromPick.id === toPick.id) continue;
+        if (typeof fromInfo.toDay !== 'number' || typeof toInfo.fromDay !== 'number') continue;
+
+        // must be a transition: to starts AFTER from ends (no same-day)
+        if (toInfo.fromDay <= fromInfo.toDay) continue;
+
+        // also enforce boundary semantics if you want: must transition across D -> D+1
+        // (i.e. from ends at D and to starts at D+1)
+        if (!(fromInfo.toDay === D && toInfo.fromDay === nextD)) continue;
+
+        drawConnector(ev, fromPick.el, toPick.el);
+        continue;
+      }
+
+      // fallback
+      for (const fe of fromSegEls) {
+        for (const te of toSegEls) {
+          if (fe.getAttribute('data-seg-id') === te.getAttribute('data-seg-id')) continue;
+          drawConnector(ev, fe, te);
+        }
+      }
+    }
+  }
+
+  let t;
+  function schedule() { clearTimeout(t); t = setTimeout(renderLines, 50); }
+
+  window.addEventListener('load', renderLines);
+  window.addEventListener('resize', schedule);
+  boardWrap.addEventListener('scroll', schedule);
+</script>
+
+</body>
+</html>
